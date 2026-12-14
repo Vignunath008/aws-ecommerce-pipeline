@@ -1,0 +1,13 @@
+# Spark schema of transform() output (column order = staging.orders_stg)
+root
+ |-- order_id: string (nullable = true)
+ |-- order_ts: timestamp (nullable = true)
+ |-- customer_id: string (nullable = true)
+ |-- product_id: string (nullable = true)
+ |-- quantity: integer (nullable = true)
+ |-- unit_price: decimal(12,2) (nullable = true)
+ |-- currency: string (nullable = true)
+ |-- order_status: string (nullable = true)
+ |-- line_total: decimal(14,2) (nullable = true)
+ |-- source_file: string (nullable = false)
+ |-- load_ts: timestamp (nullable = false)

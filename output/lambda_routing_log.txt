@@ -1,8 +1,20 @@
+# Lambda validate_and_trigger on sample files (moto S3, event time 2026-11-18T09:30:00.000Z)
+
+## Handler results (one invocation per S3 event)
 {"status": "validated", "key": "incoming/orders_sample.csv", "dest": "validated/2026-11-18/orders_sample.csv"}
 {"status": "quarantined", "key": "incoming/bad_orders_missing_column.csv", "dest": "quarantine/2026-11-18/bad_orders_missing_column.csv", "reason": "missing columns: ['unit_price']"}
 {"status": "quarantined", "key": "incoming/empty.csv", "dest": "quarantine/2026-11-18/empty.csv", "reason": "empty file"}
 
-Bucket after Lambda:
-  s3://ecom-raw/quarantine/2026-11-18/bad_orders_missing_column.csv
-  s3://ecom-raw/quarantine/2026-11-18/empty.csv
-  s3://ecom-raw/validated/2026-11-18/orders_sample.csv
+## Function log
+[INFO] Received s3://ecom-raw/incoming/orders_sample.csv
+[INFO] Validated incoming/orders_sample.csv -> validated/2026-11-18/orders_sample.csv
+[INFO] Received s3://ecom-raw/incoming/bad_orders_missing_column.csv
+[WARNING] Quarantined incoming/bad_orders_missing_column.csv -> quarantine/2026-11-18/bad_orders_missing_column.csv (missing columns: ['unit_price'])
+[INFO] Received s3://ecom-raw/incoming/empty.csv
+[WARNING] Quarantined incoming/empty.csv -> quarantine/2026-11-18/empty.csv (empty file)
+
+## Bucket after the Lambda (key, size, reject_reason metadata)
+  s3://ecom-raw/quarantine/2026-11-18/bad_orders_missing_column.csv  121 bytes  reject_reason=missing columns: ['unit_price']
+  s3://ecom-raw/quarantine/2026-11-18/empty.csv  0 bytes  reject_reason=empty file
+  s3://ecom-raw/validated/2026-11-18/orders_sample.csv  570 bytes
+  incoming/ now holds 0 object(s)

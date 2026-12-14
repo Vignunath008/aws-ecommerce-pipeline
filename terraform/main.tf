@@ -191,12 +191,12 @@ resource "aws_iam_role_policy" "redshift_s3_read" {
 }
 
 resource "aws_redshiftserverless_namespace" "main" {
-  count               = var.create_redshift ? 1 : 0
-  namespace_name      = "${local.prefix}-ns"
-  db_name             = var.redshift_db_name
-  admin_username      = var.redshift_admin_user
-  admin_user_password = var.redshift_admin_password
-  iam_roles           = [aws_iam_role.redshift_s3_read.arn]
+  count                = var.create_redshift ? 1 : 0
+  namespace_name       = "${local.prefix}-ns"
+  db_name              = var.redshift_db_name
+  admin_username       = var.redshift_admin_user
+  admin_user_password  = var.redshift_admin_password
+  iam_roles            = [aws_iam_role.redshift_s3_read.arn]
   default_iam_role_arn = aws_iam_role.redshift_s3_read.arn
 
   lifecycle {

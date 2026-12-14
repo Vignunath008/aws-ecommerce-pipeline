@@ -2,7 +2,8 @@
 """
 setup_project.py  (v3)
 Generates the AWS e-commerce data pipeline project folder and a zip of it:
-code, Terraform, IAM policies, tests, sample data, README diagrams and sample output.
+code, Terraform, IAM policies, tests, sample data, README diagrams, sample output and the
+script that regenerates that output.
 
 Usage:
     python setup_project.py            # creates ./aws-ecommerce-pipeline and aws-ecommerce-pipeline.zip
@@ -771,12 +772,12 @@ resource "aws_iam_role_policy" "redshift_s3_read" {
 }
 
 resource "aws_redshiftserverless_namespace" "main" {
-  count               = var.create_redshift ? 1 : 0
-  namespace_name      = "${local.prefix}-ns"
-  db_name             = var.redshift_db_name
-  admin_username      = var.redshift_admin_user
-  admin_user_password = var.redshift_admin_password
-  iam_roles           = [aws_iam_role.redshift_s3_read.arn]
+  count                = var.create_redshift ? 1 : 0
+  namespace_name       = "${local.prefix}-ns"
+  db_name              = var.redshift_db_name
+  admin_username       = var.redshift_admin_user
+  admin_user_password  = var.redshift_admin_password
+  iam_roles            = [aws_iam_role.redshift_s3_read.arn]
   default_iam_role_arn = aws_iam_role.redshift_s3_read.arn
 
   lifecycle {
@@ -1644,82 +1645,420 @@ FILES['docs/images/star_schema.svg'] = r'''<svg xmlns="http://www.w3.org/2000/sv
 
 FILES['output/README.md'] = r'''# Sample output
 
-Generated locally from `sample_data/` (no AWS account needed).
+Real results from running this repository's code on `sample_data/` (no AWS account needed).
+See the [Real results](../README.md#real-results) section of the main README for a walkthrough.
 
-| File | What it shows |
-|------|---------------|
-| `test_results.txt` | pytest run: Lambda (moto S3), Glue transform (local Spark), SQL checks |
-| `test_results_dag.txt` | pytest run of the Airflow DAG under Airflow 2.10 |
-| `lambda_routing_log.txt` | Lambda routing good files to `validated/` and bad files to `quarantine/` |
-| `transformed_orders_sample.csv` | Glue `transform()` output for `orders_sample.csv` (9 rows in → 4 clean rows out) |
-| `transform_summary.txt` | Row counts and why rows were dropped |
-| `rendered_dag_paths.txt` | S3 paths the DAG resolves for logical date 2026-11-18 |
+| File | What it shows | Produced by |
+|------|---------------|-------------|
+| `lambda_routing_log.txt` | The Lambda moving the good file to `validated/` and the bad and empty files to `quarantine/`, with its log lines and the `reject_reason` metadata | `scripts/generate_sample_output.py` (moto S3) |
+| `transformed_orders_sample.csv` | Glue `transform()` output for `orders_sample.csv`: 9 rows in, 4 clean rows out | `scripts/generate_sample_output.py` (local Spark) |
+| `transform_summary.txt` | Row counts and a verdict for every input row | `scripts/generate_sample_output.py` |
+| `transformed_schema.txt` | Spark schema of the transform output (matches `staging.orders_stg`) | `scripts/generate_sample_output.py` |
+| `test_results.txt` | pytest: Lambda (moto S3), Glue transform (local Spark), SQL checks | `pytest -v` |
+| `test_results_dag.txt` | pytest of the Airflow DAG under Airflow 2.10.5 | `pytest -v tests/test_dag.py` |
+| `dag_rendered_2026-11-18.txt` | The DAG's task tree and every templated value for `ds=2026-11-18`, including the SQL Redshift receives | `airflow tasks list` / `airflow tasks render` |
+| `quality_checks_parsed.txt` | The 8 checks as the DAG's `parse_checks()` reads them from `quality/checks.sql` | `parse_checks()` |
+| `terraform_checks.txt` | `terraform fmt -check`, `init -backend=false`, `validate` and `providers` | Terraform 1.17.3 |
+
+To regenerate the Lambda and Glue files:
+
+```bash
+pip install -r requirements-dev.txt
+python scripts/generate_sample_output.py
+```
 '''
 
-FILES['output/lambda_routing_log.txt'] = r'''{"status": "validated", "key": "incoming/orders_sample.csv", "dest": "validated/2026-11-18/orders_sample.csv"}
+FILES['output/lambda_routing_log.txt'] = r'''# Lambda validate_and_trigger on sample files (moto S3, event time 2026-11-18T09:30:00.000Z)
+
+## Handler results (one invocation per S3 event)
+{"status": "validated", "key": "incoming/orders_sample.csv", "dest": "validated/2026-11-18/orders_sample.csv"}
 {"status": "quarantined", "key": "incoming/bad_orders_missing_column.csv", "dest": "quarantine/2026-11-18/bad_orders_missing_column.csv", "reason": "missing columns: ['unit_price']"}
 {"status": "quarantined", "key": "incoming/empty.csv", "dest": "quarantine/2026-11-18/empty.csv", "reason": "empty file"}
 
-Bucket after Lambda:
-  s3://ecom-raw/quarantine/2026-11-18/bad_orders_missing_column.csv
-  s3://ecom-raw/quarantine/2026-11-18/empty.csv
-  s3://ecom-raw/validated/2026-11-18/orders_sample.csv
-'''
+## Function log
+[INFO] Received s3://ecom-raw/incoming/orders_sample.csv
+[INFO] Validated incoming/orders_sample.csv -> validated/2026-11-18/orders_sample.csv
+[INFO] Received s3://ecom-raw/incoming/bad_orders_missing_column.csv
+[WARNING] Quarantined incoming/bad_orders_missing_column.csv -> quarantine/2026-11-18/bad_orders_missing_column.csv (missing columns: ['unit_price'])
+[INFO] Received s3://ecom-raw/incoming/empty.csv
+[WARNING] Quarantined incoming/empty.csv -> quarantine/2026-11-18/empty.csv (empty file)
 
-FILES['output/rendered_dag_paths.txt'] = r'''Logical date (ds): 2026-11-18
-
-wait_for_orders_file  bucket_key : validated/2026-11-18/*.csv
-glue_transform_orders --source_path : s3://ecom-raw/validated/2026-11-18/
-glue_transform_orders --target_path : s3://ecom-curated/orders/load_date=2026-11-18/
-load_redshift         COPY FROM  : s3://ecom-curated/orders/load_date=2026-11-18/
-load_redshift         statements : 8 (DELETE, COPY, DROP, CREATE TEMP, INSERT x3, DELETE) in one transaction
+## Bucket after the Lambda (key, size, reject_reason metadata)
+  s3://ecom-raw/quarantine/2026-11-18/bad_orders_missing_column.csv  121 bytes  reject_reason=missing columns: ['unit_price']
+  s3://ecom-raw/quarantine/2026-11-18/empty.csv  0 bytes  reject_reason=empty file
+  s3://ecom-raw/validated/2026-11-18/orders_sample.csv  570 bytes
+  incoming/ now holds 0 object(s)
 '''
 
 FILES['output/test_results.txt'] = r'''============================= test session starts ==============================
-platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
-cachedir: .pytest_cache
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0 -- .venv/bin/python
 rootdir: aws-ecommerce-pipeline
-plugins: platformdirs-4.13.5, anyio-4.15.1
-collecting ... collected 11 items
+collecting ... collected 11 items / 1 skipped
 
-tests/test_validate_lambda.py::test_validate_header_ok PASSED            [  9%]
-tests/test_validate_lambda.py::test_validate_header_missing PASSED       [ 18%]
-tests/test_validate_lambda.py::test_good_file_goes_to_validated PASSED   [ 27%]
-tests/test_validate_lambda.py::test_bad_header_goes_to_quarantine PASSED [ 36%]
-tests/test_validate_lambda.py::test_empty_and_wrong_extension PASSED     [ 45%]
-tests/test_transform_orders.py::test_columns_match_staging_order PASSED  [ 54%]
-tests/test_transform_orders.py::test_bad_rows_removed PASSED             [ 63%]
-tests/test_transform_orders.py::test_dedup_keeps_latest PASSED           [ 72%]
-tests/test_transform_orders.py::test_cleaning_and_line_total PASSED      [ 81%]
-tests/test_quality_checks.py::test_every_check_has_one_select PASSED     [ 90%]
-tests/test_quality_checks.py::test_load_sql_has_no_truncate_or_manual_transaction PASSED [100%]
+tests/test_quality_checks.py::test_every_check_has_one_select PASSED     [  9%]
+tests/test_quality_checks.py::test_load_sql_has_no_truncate_or_manual_transaction PASSED [ 18%]
+tests/test_transform_orders.py::test_columns_match_staging_order PASSED  [ 27%]
+tests/test_transform_orders.py::test_bad_rows_removed PASSED             [ 36%]
+tests/test_transform_orders.py::test_dedup_keeps_latest PASSED           [ 45%]
+tests/test_transform_orders.py::test_cleaning_and_line_total PASSED      [ 54%]
+tests/test_validate_lambda.py::test_validate_header_ok PASSED            [ 63%]
+tests/test_validate_lambda.py::test_validate_header_missing PASSED       [ 72%]
+tests/test_validate_lambda.py::test_good_file_goes_to_validated PASSED   [ 81%]
+tests/test_validate_lambda.py::test_bad_header_goes_to_quarantine PASSED [ 90%]
+tests/test_validate_lambda.py::test_empty_and_wrong_extension PASSED     [100%]
 
-============================= 11 passed in 33.80s ==============================
+======================== 11 passed, 1 skipped in 13.61s ========================
 '''
 
 FILES['output/test_results_dag.txt'] = r'''============================= test session starts ==============================
-platform linux -- Python 3.11.18, pytest-8.3.4, pluggy-1.5.0 -- /tmp/af/bin/python
-cachedir: .pytest_cache
+platform linux -- Python 3.12.3, pytest-8.3.4, pluggy-1.5.0 -- .venv/bin/python
 rootdir: aws-ecommerce-pipeline
-plugins: anyio-4.7.0, time-machine-2.16.0
+plugins: anyio-4.8.0, time-machine-2.16.0
 collecting ... collected 2 items
 
 tests/test_dag.py::test_dag_loads_and_order PASSED                       [ 50%]
 tests/test_dag.py::test_parse_checks PASSED                              [100%]
 
-============================== 2 passed in 3.18s ===============================
+============================== 2 passed in 0.87s ===============================
 '''
 
-FILES['output/transform_summary.txt'] = r'''Input rows : 9
-Output rows: 4
-Dropped    : 5 (zero qty, bad date, negative price, missing order_id, older duplicate)
+FILES['output/transform_summary.txt'] = r'''Input files : orders_sample.csv
+Input rows  : 9
+Output rows : 4
+Dropped     : 5
+
+Row-by-row (verdict from running transform() on each row alone and in the batch):
+   1. kept      | O1001,2026-11-18 09:15:00,C001,P100,2,19.99,usd,PLACED
+   2. kept      | O1001,2026-11-18 09:15:00,C001,P200,1,5.50,usd,PLACED
+   3. dropped: older duplicate of (O1002, P100)
+      | O1002,2026-11-18 10:02:30,C002,P100,1,19.99,USD,placed
+   4. kept      | O1002,2026-11-18 11:45:00,C002,P100,3,19.99,USD,shipped
+   5. dropped: fails a cleaning rule (missing key, bad timestamp, quantity <= 0 or negative price)
+      | O1003,2026-11-18 12:30:00,C003,P300,0,49.00,USD,placed
+   6. dropped: fails a cleaning rule (missing key, bad timestamp, quantity <= 0 or negative price)
+      | ,2026-11-18 13:00:00,C004,P100,1,19.99,USD,placed
+   7. dropped: fails a cleaning rule (missing key, bad timestamp, quantity <= 0 or negative price)
+      | O1004,not-a-date,C004,P100,1,19.99,USD,placed
+   8. dropped: fails a cleaning rule (missing key, bad timestamp, quantity <= 0 or negative price)
+      | O1005,2026-11-18 14:10:00,C005,P400,1,-3.00,USD,placed
+   9. kept      | O1006,2026-11-18 15:20:00, C006 ,P500,4,12.25,eur, Delivered
 '''
 
 FILES['output/transformed_orders_sample.csv'] = r'''order_id,order_ts,customer_id,product_id,quantity,unit_price,currency,order_status,line_total,source_file
-O1001,2026-11-18 09:15:00,C001,P100,2,19.99,USD,placed,39.98,
-O1001,2026-11-18 09:15:00,C001,P200,1,5.50,USD,placed,5.50,
-O1002,2026-11-18 11:45:00,C002,P100,3,19.99,USD,shipped,59.97,
-O1006,2026-11-18 15:20:00,C006,P500,4,12.25,EUR,delivered,49.00,
+O1001,2026-11-18 09:15:00,C001,P100,2,19.99,USD,placed,39.98,orders_sample.csv
+O1001,2026-11-18 09:15:00,C001,P200,1,5.50,USD,placed,5.50,orders_sample.csv
+O1002,2026-11-18 11:45:00,C002,P100,3,19.99,USD,shipped,59.97,orders_sample.csv
+O1006,2026-11-18 15:20:00,C006,P500,4,12.25,EUR,delivered,49.00,orders_sample.csv
+'''
+
+FILES['scripts/generate_sample_output.py'] = r'''#!/usr/bin/env python3
+"""
+Regenerate the files in output/ by running the real pipeline code locally.
+
+- Lambda: lambda/validate_and_trigger.py runs against an in-memory S3 (moto) on the
+  files in sample_data/ plus an empty file, exactly as S3 events would invoke it.
+- Glue:   glue/transform_orders.py's transform() runs on local Spark over what the
+  Lambda put in validated/<day>/, read the same way main() reads it.
+
+No AWS account is needed. Requires: pip install -r requirements-dev.txt (and Java for Spark).
+
+    python scripts/generate_sample_output.py
+"""
+import contextlib
+import csv
+import io
+import json
+import logging
+import os
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+OUT = os.path.join(ROOT, "output")
+sys.path.insert(0, os.path.join(ROOT, "lambda"))
+sys.path.insert(0, os.path.join(ROOT, "glue"))
+
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
+os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
+os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
+
+BUCKET = "ecom-raw"
+DAY = "2026-11-18"
+EVENT_TIME = DAY + "T09:30:00.000Z"
+INPUTS = [  # (key in incoming/, bytes)
+    ("orders_sample.csv", open(os.path.join(ROOT, "sample_data/orders_sample.csv"), "rb").read()),
+    ("bad_orders_missing_column.csv", open(os.path.join(ROOT, "sample_data/bad_orders_missing_column.csv"), "rb").read()),
+    ("empty.csv", b""),
+]
+
+
+def s3_event(key):
+    return {"Records": [{"eventTime": EVENT_TIME,
+                         "s3": {"bucket": {"name": BUCKET}, "object": {"key": "incoming/" + key}}}]}
+
+
+def run_lambda(tmp_dir):
+    """Invoke the real handler once per uploaded file; return the log text and local copies of validated files."""
+    import boto3
+    from moto import mock_aws
+
+    lines = [f"# Lambda validate_and_trigger on sample files (moto S3, event time {EVENT_TIME})", ""]
+    log_buf = io.StringIO()
+    handler = logging.StreamHandler(log_buf)
+    handler.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
+    logging.getLogger().addHandler(handler)
+
+    with mock_aws():
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket=BUCKET)
+        import validate_and_trigger as lam  # creates its boto3 client inside the mock
+
+        lines.append("## Handler results (one invocation per S3 event)")
+        for key, body in INPUTS:
+            s3.put_object(Bucket=BUCKET, Key="incoming/" + key, Body=body)
+            resp = lam.lambda_handler(s3_event(key), None)
+            for r in json.loads(resp["body"]):
+                lines.append(json.dumps(r))
+
+        lines += ["", "## Function log", *log_buf.getvalue().strip().splitlines(), "",
+                  "## Bucket after the Lambda (key, size, reject_reason metadata)"]
+        validated = []
+        for obj in s3.list_objects_v2(Bucket=BUCKET).get("Contents", []):
+            meta = s3.head_object(Bucket=BUCKET, Key=obj["Key"]).get("Metadata", {})
+            reason = meta.get("reject_reason", "")
+            lines.append(f"  s3://{BUCKET}/{obj['Key']}  {obj['Size']} bytes" + (f"  reject_reason={reason}" if reason else ""))
+            if obj["Key"].startswith(f"validated/{DAY}/"):
+                local = os.path.join(tmp_dir, os.path.basename(obj["Key"]))
+                with open(local, "wb") as f:
+                    f.write(s3.get_object(Bucket=BUCKET, Key=obj["Key"])["Body"].read())
+                validated.append(local)
+        left = [o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET, Prefix="incoming/").get("Contents", [])]
+        lines.append(f"  incoming/ now holds {len(left)} object(s)")
+
+    logging.getLogger().removeHandler(handler)
+    return "\n".join(lines) + "\n", validated
+
+
+def run_glue(paths):
+    """Run the real transform() the way main() reads its input; explain every dropped row with the same function."""
+    from pyspark.sql import SparkSession, functions as F
+    import transform_orders as glue
+
+    spark = (SparkSession.builder.master("local[1]").appName("transform_orders-local")
+             .config("spark.ui.enabled", "false").config("spark.ui.showConsoleProgress", "false").config("spark.sql.session.timeZone", "UTC").getOrCreate())
+    spark.sparkContext.setLogLevel("ERROR")
+
+    raw = (spark.read.option("header", "true").option("mode", "PERMISSIVE").csv(paths)
+           .withColumn("source_file", F.regexp_extract(F.input_file_name(), r"([^/]+)$", 1)))
+    raw_rows = raw.collect()
+    out = glue.transform(raw).cache()
+    rows = out.orderBy("order_id", "product_id").collect()
+
+    schema = out._jdf.schema().treeString()
+
+    # Why was each input row dropped? Run the same transform() on that row alone:
+    # empty result -> it failed the cleaning rules; survives alone -> it lost the dedupe.
+    cols = raw.columns
+    kept_keys = {(r.order_id, r.product_id, str(r.order_ts)) for r in rows}
+    report = []
+    for i, r in enumerate(raw_rows, 1):
+        one = glue.transform(spark.createDataFrame([tuple(r)], raw.schema)).collect()
+        src = ",".join("" if r[c] is None else str(r[c]) for c in cols if c != "source_file")
+        if not one:
+            report.append((i, src, "dropped: fails a cleaning rule (missing key, bad timestamp, quantity <= 0 or negative price)"))
+        elif (one[0].order_id, one[0].product_id, str(one[0].order_ts)) not in kept_keys:
+            report.append((i, src, f"dropped: older duplicate of ({one[0].order_id}, {one[0].product_id})"))
+        else:
+            report.append((i, src, "kept"))
+
+    csv_buf = io.StringIO()
+    w = csv.writer(csv_buf, lineterminator="\n")
+    show = [c for c in glue.STAGING_COLUMNS if c != "load_ts"]
+    w.writerow(show)
+    for r in rows:
+        w.writerow([r[c] for c in show])
+
+    n_in, n_out = len(raw_rows), len(rows)
+    summary = [f"Input files : {', '.join(os.path.basename(p) for p in paths)}",
+               f"Input rows  : {n_in}", f"Output rows : {n_out}", f"Dropped     : {n_in - n_out}", "",
+               "Row-by-row (verdict from running transform() on each row alone and in the batch):"]
+    summary += [f"  {i:>2}. {verdict:<9.9} | {src}" if verdict == "kept" else f"  {i:>2}. {verdict}\n      | {src}" for i, src, verdict in report]
+    spark.stop()
+    return csv_buf.getvalue(), "\n".join(summary) + "\n", schema
+
+
+def main():
+    import tempfile
+    os.makedirs(OUT, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        log, validated = run_lambda(tmp)
+        with open(os.path.join(OUT, "lambda_routing_log.txt"), "w") as f:
+            f.write(log)
+        with contextlib.redirect_stderr(io.StringIO()):
+            out_csv, summary, schema = run_glue(validated)
+    with open(os.path.join(OUT, "transformed_orders_sample.csv"), "w") as f:
+        f.write(out_csv)
+    with open(os.path.join(OUT, "transform_summary.txt"), "w") as f:
+        f.write(summary)
+    with open(os.path.join(OUT, "transformed_schema.txt"), "w") as f:
+        f.write("# Spark schema of transform() output (column order = staging.orders_stg)\n" + schema)
+    print("wrote output/lambda_routing_log.txt, transformed_orders_sample.csv, transform_summary.txt, transformed_schema.txt")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+FILES['output/transformed_schema.txt'] = r'''# Spark schema of transform() output (column order = staging.orders_stg)
+root
+ |-- order_id: string (nullable = true)
+ |-- order_ts: timestamp (nullable = true)
+ |-- customer_id: string (nullable = true)
+ |-- product_id: string (nullable = true)
+ |-- quantity: integer (nullable = true)
+ |-- unit_price: decimal(12,2) (nullable = true)
+ |-- currency: string (nullable = true)
+ |-- order_status: string (nullable = true)
+ |-- line_total: decimal(14,2) (nullable = true)
+ |-- source_file: string (nullable = false)
+ |-- load_ts: timestamp (nullable = false)
+'''
+
+FILES['output/dag_rendered_2026-11-18.txt'] = r'''# Airflow 2.10.5 with apache-airflow-providers-amazon 9.2.0
+# Env: RAW_BUCKET=ecom-raw CURATED_PATH=s3://ecom-curated/orders/ REDSHIFT_IAM_ROLE=arn:aws:iam::123456789012:role/redshift-s3-read
+
+$ airflow tasks list ecommerce_pipeline --tree
+<Task(S3KeySensor): wait_for_orders_file>
+    <Task(GlueJobOperator): glue_transform_orders>
+        <Task(SQLExecuteQueryOperator): load_redshift>
+            <Task(PythonOperator): data_quality_checks>
+
+$ airflow tasks render ecommerce_pipeline <task> 2026-11-18   (templated fields only)
+
+## wait_for_orders_file
+# property: bucket_key
+validated/2026-11-18/*.csv
+# property: bucket_name
+ecom-raw
+
+## glue_transform_orders
+# property: job_name
+transform_orders
+# property: script_args
+{'--source_path': 's3://ecom-raw/validated/2026-11-18/', '--target_path': 's3://ecom-curated/orders/load_date=2026-11-18/'}
+
+## load_redshift (the SQL Redshift receives)
+# property: sql
+-- Load one day's curated Parquet into Redshift and upsert into analytics tables.
+-- Rendered by Airflow (Jinja): s3://ecom-curated/orders/, arn:aws:iam::123456789012:role/redshift-s3-read, 2026-11-18.
+-- Airflow runs these statements in ONE transaction (split_statements=True, autocommit=False).
+-- DELETE is used instead of TRUNCATE because TRUNCATE commits implicitly in Redshift.
+DELETE FROM staging.orders_stg;
+COPY staging.orders_stg
+FROM 's3://ecom-curated/orders/load_date=2026-11-18/'
+IAM_ROLE 'arn:aws:iam::123456789012:role/redshift-s3-read'
+FORMAT AS PARQUET;
+-- Deduplicate staging (protects the fact table even if a batch has repeats)
+DROP TABLE IF EXISTS orders_dedup;
+CREATE TEMP TABLE orders_dedup AS
+SELECT order_id, order_ts, customer_id, product_id, quantity, unit_price,
+       currency, order_status, line_total, load_ts
+FROM (
+    SELECT s.*,
+   ROW_NUMBER() OVER (PARTITION BY order_id, product_id
+                      ORDER BY order_ts DESC, load_ts DESC) AS rn
+    FROM staging.orders_stg s
+) x
+WHERE rn = 1;
+-- New customers
+INSERT INTO analytics.dim_customer (customer_id, first_seen_ts)
+SELECT s.customer_id, MIN(s.order_ts)
+FROM orders_dedup s
+LEFT JOIN analytics.dim_customer d ON d.customer_id = s.customer_id
+WHERE d.customer_id IS NULL
+GROUP BY s.customer_id;
+-- New products
+INSERT INTO analytics.dim_product (product_id, first_seen_ts)
+SELECT s.product_id, MIN(s.order_ts)
+FROM orders_dedup s
+LEFT JOIN analytics.dim_product d ON d.product_id = s.product_id
+WHERE d.product_id IS NULL
+GROUP BY s.product_id;
+-- Upsert fact rows (delete + insert)
+DELETE FROM analytics.fact_order_lines
+USING orders_dedup s
+WHERE analytics.fact_order_lines.order_id = s.order_id
+  AND analytics.fact_order_lines.product_id = s.product_id;
+INSERT INTO analytics.fact_order_lines (
+    order_id, product_id, customer_id, order_ts, order_date,
+    quantity, unit_price, line_total, currency, order_status, load_ts
+)
+SELECT order_id, product_id, customer_id, order_ts, TRUNC(order_ts),
+       quantity, unit_price, line_total, currency, order_status, load_ts
+FROM orders_dedup;
+# property: parameters
+None
+# property: conn_id
+redshift_default
+# property: database
+None
+# property: hook_params
+{}
+'''
+
+FILES['output/quality_checks_parsed.txt'] = r'''# parse_checks(quality/checks.sql) -> 8 checks, run in this order by data_quality_checks
+
+1. staging_not_empty
+   SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END FROM staging.orders_stg
+
+2. null_keys
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE order_id IS NULL OR product_id IS NULL OR customer_id IS NULL
+
+3. duplicate_order_lines
+   SELECT COUNT(*) FROM ( SELECT order_id, product_id FROM analytics.fact_order_lines GROUP BY order_id, product_id HAVING COUNT(*) > 1 ) d
+
+4. non_positive_quantity
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE quantity <= 0
+
+5. line_total_mismatch
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE ABS(line_total - quantity * unit_price) > 0.01
+
+6. future_orders
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE order_ts > DATEADD(day, 1, GETDATE())
+
+7. orphan_customers
+   SELECT COUNT(*) FROM analytics.fact_order_lines f LEFT JOIN analytics.dim_customer c ON c.customer_id = f.customer_id WHERE c.customer_id IS NULL
+
+8. orphan_products
+   SELECT COUNT(*) FROM analytics.fact_order_lines f LEFT JOIN analytics.dim_product p ON p.product_id = f.product_id WHERE p.product_id IS NULL
+
+'''
+
+FILES['output/terraform_checks.txt'] = r'''# Terraform checks on terraform/ (no AWS credentials needed)
+
+$ terraform version
+Terraform v1.17.3
+
+$ terraform fmt -check -recursive
+(exit 0: all files formatted)
+
+$ terraform init -backend=false
+- Finding hashicorp/aws versions matching "~> 5.40"...
+- Finding hashicorp/archive versions matching "~> 2.4"...
+- Installing hashicorp/aws v5.100.0...
+- Installed hashicorp/aws v5.100.0 (unauthenticated)
+- Installing hashicorp/archive v2.8.1...
+- Installed hashicorp/archive v2.8.1 (unauthenticated)
+Terraform has been successfully initialized!
+
+$ terraform validate
+Success! The configuration is valid.
+
+
+$ terraform providers
+Providers required by configuration:
+.
+├── provider[registry.terraform.io/hashicorp/archive] ~> 2.4
+└── provider[registry.terraform.io/hashicorp/aws] ~> 5.40
 '''
 
 FILES['.env.example'] = r'''# Copy to .env (never commit .env). Values come from `terraform output`.
@@ -1775,6 +2114,26 @@ Batch pipeline that validates raw order files, transforms them with Glue (PySpar
 loads a Redshift star schema, and runs data quality checks, orchestrated by Airflow.
 Infrastructure is defined in Terraform.
 
+**New to the project? Start here:** [Order Pipeline Academy](https://pipeline-academy-sigma.vercel.app),
+an interactive beginner course with animated walkthroughs, labs, a glossary and a playground
+that runs an order CSV through the pipeline's rules in your browser. Source in [`academy/`](academy/).
+
+**What happens to the sample file**, from real runs of the code in this repo (see [Real results](#real-results)):
+
+| Stage | Input | Result |
+|---|---|---|
+| Lambda gatekeeper | 3 uploads | 1 validated, 2 quarantined (`missing columns: ['unit_price']`, `empty file`) |
+| Glue `transform()` | 9 order lines | 4 clean lines out, 5 dropped (4 invalid, 1 older duplicate) |
+| Airflow DAG | 4 tasks | `wait → glue → load → quality`, all templates render for `ds=2026-11-18` |
+| Tests | 13 tests | 11 pass on Python 3.13; the 2 DAG tests pass on Airflow 2.10.5 |
+| Terraform | `terraform/` | `fmt -check` clean, `validate`: *Success! The configuration is valid.* |
+
+## Contents
+
+[Architecture](#architecture) · [How one day flows](#how-one-day-flows) · [Real results](#real-results) ·
+[Project layout](#project-layout) · [Input format](#input-format-csv) · [Run it locally](#run-it-locally) ·
+[Deploy](#deploy) · [Data quality checks](#data-quality-checks) · [Regenerate this project](#regenerate-this-project)
+
 ## Architecture
 
 ![End-to-end architecture](docs/images/architecture.svg)
@@ -1797,6 +2156,144 @@ Infrastructure is defined in Terraform.
 
 ![Redshift star schema](docs/images/star_schema.svg)
 
+## How one day flows
+
+1. **Upload.** A CSV lands in `s3://<raw_bucket>/incoming/`. An S3 notification (prefix `incoming/`,
+   suffix `.csv`) invokes the Lambda.
+2. **Gatekeeper.** [`validate_and_trigger.py`](lambda/validate_and_trigger.py) checks the extension,
+   the size (1 byte to 500 MB) and that the header (first 4 KB) has all 8 columns. It moves the file
+   (copy + delete) to `validated/<arrival-date>/`, or to `quarantine/<arrival-date>/` with a
+   `reject_reason` metadata tag.
+3. **Wait.** The `@daily` DAG's `S3KeySensor` polls `validated/{{ ds }}/*.csv` every 5 minutes for up
+   to 6 hours. If no file arrives, the run is skipped, not failed (`soft_fail=True`).
+4. **Clean.** The Glue job ([`transform_orders.py`](glue/transform_orders.py)) trims and type-casts
+   with `try_cast`, drops invalid rows, keeps the latest row per `(order_id, product_id)`, adds
+   `line_total`, and overwrites `curated/orders/load_date=<ds>/` as Parquet.
+5. **Load.** [`load_redshift.sql`](sql/load_redshift.sql) runs as one transaction: clear staging,
+   `COPY` the Parquet, dedupe again, add new customers and products, and upsert `fact_order_lines`.
+6. **Check.** Eight queries in [`checks.sql`](quality/checks.sql) must each return 0. Any non-zero
+   value fails the run (the load is already committed, so this is an alarm, not a rollback).
+
+## Real results
+
+Everything below was produced by running this repository's code. The files are in [`output/`](output/),
+and you can regenerate them yourself with the commands in [Run it locally](#run-it-locally).
+
+### 1. Lambda: routing the uploads
+
+The real handler, invoked once per S3 event against an in-memory S3 (moto).
+Full log: [`output/lambda_routing_log.txt`](output/lambda_routing_log.txt)
+
+```text
+[INFO] Validated incoming/orders_sample.csv -> validated/2026-11-18/orders_sample.csv
+[WARNING] Quarantined incoming/bad_orders_missing_column.csv -> quarantine/2026-11-18/bad_orders_missing_column.csv (missing columns: ['unit_price'])
+[WARNING] Quarantined incoming/empty.csv -> quarantine/2026-11-18/empty.csv (empty file)
+
+## Bucket after the Lambda (key, size, reject_reason metadata)
+  s3://ecom-raw/quarantine/2026-11-18/bad_orders_missing_column.csv  121 bytes  reject_reason=missing columns: ['unit_price']
+  s3://ecom-raw/quarantine/2026-11-18/empty.csv  0 bytes  reject_reason=empty file
+  s3://ecom-raw/validated/2026-11-18/orders_sample.csv  570 bytes
+  incoming/ now holds 0 object(s)
+```
+
+### 2. Glue: cleaning the order lines
+
+The real `transform()` on local Spark, reading `validated/2026-11-18/` the same way the Glue job does.
+Each verdict comes from running `transform()` on that row alone and in the batch.
+Full report: [`output/transform_summary.txt`](output/transform_summary.txt)
+
+| # | Input row | Verdict | Why |
+|---|---|---|---|
+| 1 | `O1001, 09:15:00, C001, P100, 2, 19.99, usd, PLACED` | kept | |
+| 2 | `O1001, 09:15:00, C001, P200, 1, 5.50, usd, PLACED` | kept | different product, so not a duplicate |
+| 3 | `O1002, 10:02:30, C002, P100, 1, 19.99, USD, placed` | dropped | older duplicate of `(O1002, P100)` |
+| 4 | `O1002, 11:45:00, C002, P100, 3, 19.99, USD, shipped` | kept | latest version wins |
+| 5 | `O1003, 12:30:00, C003, P300, 0, 49.00, USD, placed` | dropped | quantity must be > 0 |
+| 6 | `(blank), 13:00:00, C004, P100, 1, 19.99, USD, placed` | dropped | missing `order_id` |
+| 7 | `O1004, not-a-date, C004, P100, 1, 19.99, USD, placed` | dropped | `try_cast` gives NULL timestamp |
+| 8 | `O1005, 14:10:00, C005, P400, 1, -3.00, USD, placed` | dropped | negative `unit_price` |
+| 9 | `O1006, 15:20:00, " C006 ", P500, 4, 12.25, eur, " Delivered"` | kept | trimmed, `EUR`, `delivered` |
+
+Output ([`output/transformed_orders_sample.csv`](output/transformed_orders_sample.csv)), in staging column order:
+
+```text
+order_id,order_ts,customer_id,product_id,quantity,unit_price,currency,order_status,line_total,source_file
+O1001,2026-11-18 09:15:00,C001,P100,2,19.99,USD,placed,39.98,orders_sample.csv
+O1001,2026-11-18 09:15:00,C001,P200,1,5.50,USD,placed,5.50,orders_sample.csv
+O1002,2026-11-18 11:45:00,C002,P100,3,19.99,USD,shipped,59.97,orders_sample.csv
+O1006,2026-11-18 15:20:00,C006,P500,4,12.25,EUR,delivered,49.00,orders_sample.csv
+```
+
+Spark schema ([`output/transformed_schema.txt`](output/transformed_schema.txt)): `quantity` is `integer`,
+`unit_price` is `decimal(12,2)`, `line_total` is `decimal(14,2)`, and the 11 columns match `staging.orders_stg`.
+(`load_ts` is left out of the CSV above because it is the time of the run.)
+
+### 3. Airflow: the DAG and what it sends for one day
+
+Loaded and rendered by Airflow 2.10.5 with `apache-airflow-providers-amazon` 9.2.0.
+Full render, including the complete SQL: [`output/dag_rendered_2026-11-18.txt`](output/dag_rendered_2026-11-18.txt)
+
+```text
+$ airflow tasks list ecommerce_pipeline --tree
+<Task(S3KeySensor): wait_for_orders_file>
+    <Task(GlueJobOperator): glue_transform_orders>
+        <Task(SQLExecuteQueryOperator): load_redshift>
+            <Task(PythonOperator): data_quality_checks>
+
+wait_for_orders_file   bucket_key  = validated/2026-11-18/*.csv
+glue_transform_orders  script_args = {'--source_path': 's3://ecom-raw/validated/2026-11-18/',
+                                      '--target_path': 's3://ecom-curated/orders/load_date=2026-11-18/'}
+load_redshift          COPY staging.orders_stg
+                       FROM 's3://ecom-curated/orders/load_date=2026-11-18/'
+                       IAM_ROLE 'arn:aws:iam::123456789012:role/redshift-s3-read'
+                       FORMAT AS PARQUET;
+```
+
+The DAG's own `parse_checks()` finds the 8 quality checks in order
+([`output/quality_checks_parsed.txt`](output/quality_checks_parsed.txt)).
+
+### 4. Tests
+
+[`output/test_results.txt`](output/test_results.txt) (Python 3.13, PySpark 4.3, moto 5.2):
+
+```text
+tests/test_quality_checks.py::test_every_check_has_one_select PASSED
+tests/test_quality_checks.py::test_load_sql_has_no_truncate_or_manual_transaction PASSED
+tests/test_transform_orders.py::test_columns_match_staging_order PASSED
+tests/test_transform_orders.py::test_bad_rows_removed PASSED
+tests/test_transform_orders.py::test_dedup_keeps_latest PASSED
+tests/test_transform_orders.py::test_cleaning_and_line_total PASSED
+tests/test_validate_lambda.py::test_validate_header_ok PASSED
+tests/test_validate_lambda.py::test_validate_header_missing PASSED
+tests/test_validate_lambda.py::test_good_file_goes_to_validated PASSED
+tests/test_validate_lambda.py::test_bad_header_goes_to_quarantine PASSED
+tests/test_validate_lambda.py::test_empty_and_wrong_extension PASSED
+======================== 11 passed, 1 skipped ========================
+```
+
+The skipped module is `tests/test_dag.py`, which needs Airflow. Under Airflow 2.10.5 (Python 3.12) both of its
+tests pass: [`output/test_results_dag.txt`](output/test_results_dag.txt).
+
+### 5. Terraform
+
+[`output/terraform_checks.txt`](output/terraform_checks.txt), with Terraform 1.17.3, `hashicorp/aws` 5.100.0
+and `hashicorp/archive` 2.8.1:
+
+```text
+$ terraform fmt -check -recursive
+(exit 0: all files formatted)
+
+$ terraform validate
+Success! The configuration is valid.
+```
+
+### Not run locally
+
+The Redshift steps (`sql/redshift_schema.sql`, `sql/load_redshift.sql`, the quality-check queries) use
+Redshift-specific SQL (`COPY … FORMAT AS PARQUET`, `DISTKEY`, `GETDATE()`) and need a Redshift cluster.
+`terraform plan`/`apply` need AWS credentials. Their *inputs* are verified above (rendered SQL, parsed checks,
+validated Terraform), but not their execution against AWS.
+
 ## Project layout
 
 | Path | Purpose |
@@ -1810,13 +2307,51 @@ Infrastructure is defined in Terraform.
 | `iam/*.json` | Least-privilege IAM policies (Terraform fills `${...}` placeholders) |
 | `terraform/` | S3, Lambda + trigger, Glue job, IAM, Redshift Serverless |
 | `sample_data/` | Sample good/bad files for testing |
-| `docs/` | README diagrams and the script that generates them |
+| `scripts/generate_sample_output.py` | Runs the real Lambda (moto S3) and Glue `transform()` (local Spark) and writes `output/` |
 | `output/` | Real results from running the pipeline code on the sample data |
 | `tests/` | pytest: Lambda (moto), Glue transform (local Spark), SQL checks, DAG |
+| `docs/` | README diagrams and the script that generates them |
+| `academy/` | Interactive beginner course, live at https://pipeline-academy-sigma.vercel.app |
 
 ## Input format (CSV)
 
 `order_id, order_ts, customer_id, product_id, quantity, unit_price, currency, order_status`
+
+| Column | Rule applied by Glue |
+|---|---|
+| `order_id`, `customer_id`, `product_id` | trimmed; row dropped if empty |
+| `order_ts` | `try_cast` to timestamp; row dropped if it can't be read |
+| `quantity` | `try_cast` to int; row dropped unless > 0 |
+| `unit_price` | `try_cast` to `decimal(12,2)`; row dropped if missing or negative |
+| `currency` | trimmed, upper-cased |
+| `order_status` | trimmed, lower-cased |
+
+Header names are matched case-insensitively and in any order; extra columns are allowed.
+
+## Run it locally
+
+No AWS account needed.
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt     # PySpark needs Java: 17 or 21 for PySpark 4.x (8/11/17 for 3.x)
+pytest -v                               # 11 pass; tests/test_dag.py is skipped without Airflow
+python scripts/generate_sample_output.py   # rewrites output/ from a real Lambda + Glue run
+```
+
+DAG tests (Airflow 2.10 supports Python 3.8–3.12):
+
+```bash
+pip install "apache-airflow==2.10.5" apache-airflow-providers-amazon apache-airflow-providers-common-sql \
+  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt
+pytest -v tests/test_dag.py
+```
+
+Terraform checks:
+
+```bash
+cd terraform && terraform fmt -check -recursive && terraform init -backend=false && terraform validate
+```
 
 ## Deploy
 
@@ -1842,25 +2377,26 @@ aws s3 cp sample_data/orders_sample.csv s3://<raw_bucket>/incoming/
 #    (or trigger the DAG manually with logical date = today)
 ```
 
-## Run tests locally
-
-```bash
-pip install -r requirements-dev.txt     # pyspark needs Java 8/11/17
-pytest -v
-```
-`tests/test_dag.py` is skipped unless Airflow is installed.
-
 ## Data quality checks
 
-Empty staging, null keys, duplicate order lines, non-positive quantity, line-total mismatch,
-future-dated orders, and orphan customer/product keys.
+Each query returns a count of failing rows; the `data_quality_checks` task fails if any is above 0.
+
+| Check | Fails when |
+|---|---|
+| `staging_not_empty` | the load put no rows in `staging.orders_stg` |
+| `null_keys` | a fact row is missing `order_id`, `product_id` or `customer_id` |
+| `duplicate_order_lines` | `(order_id, product_id)` appears more than once in the fact table |
+| `non_positive_quantity` | a fact row has `quantity <= 0` |
+| `line_total_mismatch` | `line_total` differs from `quantity × unit_price` by more than 0.01 |
+| `future_orders` | `order_ts` is more than a day in the future |
+| `orphan_customers` | a fact row's customer is missing from `dim_customer` |
+| `orphan_products` | a fact row's product is missing from `dim_product` |
 
 ## Sample output
 
 ![Glue transform on the sample data](docs/images/data_cleaning.svg)
 
-See [`output/`](output/) for the full results: test runs, the Lambda routing log, and the
-transformed CSV.
+See [`output/`](output/) for every result file, and [Real results](#real-results) above for what they show.
 
 ## Regenerate this project
 
