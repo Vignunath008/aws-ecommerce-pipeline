@@ -1,4 +1,4 @@
-# Sample output
+# Real output
 
 Real results from running this repository's code on `sample_data/` (no AWS account needed).
 See the [Real results](../README.md#real-results) section of the main README for a walkthrough.

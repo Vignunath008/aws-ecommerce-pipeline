@@ -196,48 +196,94 @@ p.append(f'<text x="{fx+fw/2+10}" y="{(136+fy)/2+4}" font-size="12" font-style="
 p.append(f'<text x="30" y="{H-20}" font-size="12" fill="#6b7280">PK = primary key  ·  FK = links to a dimension  ·  SORTKEY speeds up date filters  ·  DISTSTYLE ALL copies small tables to every node</text>')
 save("star_schema.svg", p)
 
-# --------------------------------------------------------------- 4. data cleaning
-rows = [
-    ("O1001", "P100", "2", "19.99", "kept as is", True),
-    ("O1001", "P200", "1", "5.50", "kept as is", True),
-    ("O1002", "P100", "1", "19.99", "older version of the same order line (10:02)", False),
-    ("O1002", "P100", "3", "19.99", "latest version (11:45) wins the dedupe", True),
-    ("O1003", "P300", "0", "49.00", "quantity is 0", False),
-    ("(blank)", "P100", "1", "19.99", "missing order_id", False),
-    ("O1004", "P100", "1", "19.99", "order_ts is \"not-a-date\"", False),
-    ("O1005", "P400", "1", "-3.00", "negative unit_price", False),
-    ("O1006", "P500", "4", "12.25", "\" C006 \" trimmed, \"eur\" → EUR", True),
-]
+# --------------------------------------------------------------- 4. real results
+# Drawn from the files in output/ (written by real runs: see output/README.md), never typed in by hand.
+import csv
+import json
+import re
+
+OUTD = os.path.join(ROOT, "output")
+
+
+def read(name):
+    with open(os.path.join(OUTD, name), encoding="utf-8") as f:
+        return f.read()
+
+
+routing = [json.loads(ln) for ln in read("lambda_routing_log.txt").splitlines() if ln.startswith("{")]
+summary = read("transform_summary.txt")
+n_in = int(re.search(r"Input rows\s*:\s*(\d+)", summary).group(1))
+n_out = int(re.search(r"Output rows\s*:\s*(\d+)", summary).group(1))
+verdicts = []  # (row number, verdict, raw row)
+for m in re.finditer(r"^\s+(\d+)\. (kept|dropped: [^\n|]*?)\s*(?:\n\s*)?\| (.*)$", summary, re.M):
+    verdicts.append((int(m.group(1)), m.group(2).strip(), m.group(3).strip()))
+out_rows = list(csv.DictReader(read("transformed_orders_sample.csv").splitlines()))
+tests = read("test_results.txt")
+dag_tests = read("test_results_dag.txt")
+n_pass = len(re.findall(r" PASSED", tests))
+n_dag_pass = len(re.findall(r" PASSED", dag_tests))
+n_fail = len(re.findall(r" FAILED", tests + dag_tests))
+tasks = re.findall(r"<Task\((\w+)\): (\w+)>", read("dag_rendered_2026-11-18.txt"))
+tf_ok = "Success! The configuration is valid." in read("terraform_checks.txt")
+tf_fmt_ok = "all files formatted" in read("terraform_checks.txt")
+day = re.search(r"validated/(\d{4}-\d{2}-\d{2})/", json.dumps(routing)).group(1)
+
 W = 1080
-RH = 34
-H = 150 + RH * len(rows) + 60
-p = head(W, H, "Glue transform on the sample data")
-p.append('<text x="30" y="36" font-size="20" font-weight="700" fill="#111827">What the Glue job does to the sample file</text>')
-p.append('<text x="30" y="58" font-size="13" fill="#6b7280">sample_data/orders_sample.csv  →  output/transformed_orders_sample.csv</text>')
-cols = [("order_id", 30), ("product_id", 140), ("quantity", 260), ("unit_price", 360), ("What happened", 480), ("Result", 920)]
-ty = 90
-p.append(f'<rect x="20" y="{ty}" width="{W-40}" height="36" rx="6" fill="#1f2937"/>')
-for name, x in cols:
-    p.append(f'<text x="{x+10}" y="{ty+23}" font-size="13" font-weight="700" fill="#ffffff">{esc(name)}</text>')
-for i, (oid, pid, q, price, what, kept) in enumerate(rows):
-    y = ty + 36 + i * RH
-    fill = "#ecf7e8" if kept else "#fdecea"
-    p.append(f'<rect x="20" y="{y}" width="{W-40}" height="{RH}" fill="{fill}"/>')
-    p.append(f'<line x1="20" y1="{y+RH}" x2="{W-20}" y2="{y+RH}" stroke="#ffffff" stroke-width="2"/>')
-    vals = [oid, pid, q, price, what]
-    for (name, x), v in zip(cols[:5], vals):
-        p.append(f'<text x="{x+10}" y="{y+22}" font-size="13" fill="#111827">{esc(v)}</text>')
-    label, col = ("kept", "#2e7d32") if kept else ("dropped", "#c0392b")
-    ix, iy = cols[5][1] + 18, y + RH / 2
-    p.append(f'<circle cx="{ix}" cy="{iy}" r="9" fill="{col}"/>')
-    if kept:
-        p.append(f'<path d="M{ix-4.5},{iy} L{ix-1},{iy+3.5} L{ix+5},{iy-3.5}" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>')
-    else:
-        p.append(f'<path d="M{ix-3.5},{iy-3.5} L{ix+3.5},{iy+3.5} M{ix+3.5},{iy-3.5} L{ix-3.5},{iy+3.5}" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>')
-    p.append(f'<text x="{ix+16}" y="{y+22}" font-size="13" font-weight="700" fill="{col}">{label}</text>')
-sy = ty + 36 + RH * len(rows) + 34
-p.append(f'<text x="30" y="{sy}" font-size="15" font-weight="700" fill="#111827">9 rows in  →  4 clean rows out</text>')
-p.append(f'<text x="290" y="{sy}" font-size="13" fill="#4b5563">The job also adds line_total (quantity × unit_price) and load_ts, and lower-cases order_status.</text>')
-save("data_cleaning.svg", p)
+RH = 26
+H = 132 + RH * len(verdicts) + 22 + 10 + 24 * len(out_rows) + 26 + 82 + 24
+p = head(W, H, "Real results from running the pipeline code")
+p.append('<text x="30" y="36" font-size="20" font-weight="700" fill="#111827">Real results: the sample files through the pipeline code</text>')
+p.append(f'<text x="30" y="58" font-size="13" fill="#6b7280">Drawn from output/ (Lambda on moto S3, Glue transform() on local Spark, Airflow 2.10.5, pytest, Terraform) · day {day}</text>')
+
+# 1. Lambda column
+p += box(30, 80, 300, 40, "lambda", "1 · Lambda gatekeeper")
+for i, r in enumerate(routing):
+    y = 132 + i * 52
+    ok = r["status"] == "validated"
+    kind = "s3" if ok else "bad"
+    stroke, fill = C[kind]
+    fname = r["key"].split("/")[-1]
+    p.append(f'<rect x="30" y="{y}" width="300" height="44" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
+    p.append(f'<text x="42" y="{y+18}" font-size="13" font-weight="700" fill="#111827">{esc(fname)}</text>')
+    p.append(f'<text x="42" y="{y+35}" font-size="12" fill="{stroke}">{esc("→ " + r["dest"].split("/")[0] + "/" + ("" if ok else "  " + r.get("reason", "")))}</text>')
+ly = 132 + len(routing) * 52 + 6
+n_ok = sum(r["status"] == "validated" for r in routing)
+p.append(f'<text x="30" y="{ly+12}" font-size="13" fill="#4b5563">{len(routing)} uploads → {n_ok} validated, {len(routing)-n_ok} quarantined</text>')
+
+# 2. Glue column: every input row and its verdict
+gx, gw = 370, 680
+p += box(gx, 80, gw, 40, "glue", f"2 · Glue transform(): {n_in} rows in → {n_out} out")
+for i, (n, v, raw) in enumerate(verdicts):
+    y = 132 + i * RH
+    kept = v == "kept"
+    p.append(f'<rect x="{gx}" y="{y}" width="{gw}" height="{RH-3}" rx="5" fill="{"#ecf7e8" if kept else "#fdecea"}"/>')
+    p.append(f'<text x="{gx+10}" y="{y+16}" font-size="12" fill="#6b7280">{n}</text>')
+    short = re.sub(r"(\d{4}-\d{2}-\d{2} )", "", raw)
+    p.append(f'<text x="{gx+30}" y="{y+16}" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">{esc(short[:58])}</text>')
+    label = "kept" if kept else ("older duplicate" if "duplicate" in v else "fails cleaning rule")
+    col = "#2e7d32" if kept else "#c0392b"
+    p.append(f'<text x="{gx+gw-12}" y="{y+16}" text-anchor="end" font-size="12" font-weight="700" fill="{col}">{label}</text>')
+p += arrow([(330, 154), (gx - 4, 154)])
+
+# 3. Output rows
+oy = 132 + len(verdicts) * RH + 22
+p.append(f'<text x="{gx}" y="{oy}" font-size="14" font-weight="700" fill="#111827">Clean rows written as Parquet (output/transformed_orders_sample.csv)</text>')
+for i, r in enumerate(out_rows):
+    y = oy + 10 + i * 24
+    p.append(f'<rect x="{gx}" y="{y}" width="{gw}" height="21" rx="5" fill="#f3edff"/>')
+    txt = f'{r["order_id"]} · {r["product_id"]} · {r["customer_id"]} · qty {r["quantity"]} × {r["unit_price"]} {r["currency"]} = {r["line_total"]} · {r["order_status"]}'
+    p.append(f'<text x="{gx+10}" y="{y+15}" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">{esc(txt)}</text>')
+
+# 4. Checks strip
+cy = oy + 10 + len(out_rows) * 24 + 26
+cards = [
+    ("airflow", "Airflow DAG", [f"{len(tasks)} tasks: " + " → ".join({"wait_for_orders_file": "wait", "glue_transform_orders": "glue", "load_redshift": "load", "data_quality_checks": "quality"}.get(t[1], t[1]) for t in tasks), f"templates rendered for {day}"]),
+    ("dq", "pytest", [f"{n_pass} passed (Python 3.13)", f"+{n_dag_pass} DAG tests (Airflow 2.10.5)" + ("" if not n_fail else f" · {n_fail} failed")]),
+    ("redshift", "Terraform", ["validate: Success" if tf_ok else "validate: FAILED", "fmt -check: clean" if tf_fmt_ok else "fmt -check: changes needed"]),
+]
+cw = (W - 60 - 2 * 20) / 3
+for i, (kind, title, lines) in enumerate(cards):
+    p += box(30 + i * (cw + 20), cy, cw, 82, kind, title, lines)
+save("real_results.svg", p)
 
 print("wrote", sorted(os.listdir(OUT)))

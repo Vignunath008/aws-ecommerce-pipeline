@@ -69,6 +69,11 @@ that runs an order CSV through the pipeline's rules in your browser. Source in [
 Everything below was produced by running this repository's code. The files are in [`output/`](output/),
 and you can regenerate them yourself with the commands in [Run it locally](#run-it-locally).
 
+![Real results: the sample files through the pipeline code](docs/images/real_results.svg)
+
+This diagram is drawn by `docs/generate_diagrams.py` straight from the files in `output/`, so it always
+matches the latest real run.
+
 ### 1. Lambda: routing the uploads
 
 The real handler, invoked once per S3 event against an in-memory S3 (moto).
@@ -200,7 +205,7 @@ validated Terraform), but not their execution against AWS.
 | `scripts/generate_sample_output.py` | Runs the real Lambda (moto S3) and Glue `transform()` (local Spark) and writes `output/` |
 | `output/` | Real results from running the pipeline code on the sample data |
 | `tests/` | pytest: Lambda (moto), Glue transform (local Spark), SQL checks, DAG |
-| `docs/` | README diagrams and the script that generates them |
+| `docs/` | README diagrams and the script that generates them (the real-results diagram is drawn from `output/`) |
 | `academy/` | Interactive beginner course, live at https://pipeline-academy-sigma.vercel.app |
 
 ## Input format (CSV)
@@ -227,6 +232,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt     # PySpark needs Java: 17 or 21 for PySpark 4.x (8/11/17 for 3.x)
 pytest -v                               # 11 pass; tests/test_dag.py is skipped without Airflow
 python scripts/generate_sample_output.py   # rewrites output/ from a real Lambda + Glue run
+python docs/generate_diagrams.py           # redraws docs/images/, including real_results.svg from output/
 ```
 
 DAG tests (Airflow 2.10 supports Python 3.8–3.12):
@@ -281,12 +287,6 @@ Each query returns a count of failing rows; the `data_quality_checks` task fails
 | `future_orders` | `order_ts` is more than a day in the future |
 | `orphan_customers` | a fact row's customer is missing from `dim_customer` |
 | `orphan_products` | a fact row's product is missing from `dim_product` |
-
-## Sample output
-
-![Glue transform on the sample data](docs/images/data_cleaning.svg)
-
-See [`output/`](output/) for every result file, and [Real results](#real-results) above for what they show.
 
 ## Regenerate this project
 
