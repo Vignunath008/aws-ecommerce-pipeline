@@ -4,6 +4,10 @@ Batch pipeline that validates raw order files, transforms them with Glue (PySpar
 loads a Redshift star schema, and runs data quality checks, orchestrated by Airflow.
 Infrastructure is defined in Terraform.
 
+**New to the project? Start here:** [Order Pipeline Academy](https://pipeline-academy-sigma.vercel.app),
+an interactive beginner course with animated walkthroughs, labs, a glossary and a playground
+that runs an order CSV through the pipeline's rules in your browser. Source in [`academy/`](academy/).
+
 ## Architecture
 
 ![End-to-end architecture](docs/images/architecture.svg)
@@ -40,6 +44,7 @@ Infrastructure is defined in Terraform.
 | `terraform/` | S3, Lambda + trigger, Glue job, IAM, Redshift Serverless |
 | `sample_data/` | Sample good/bad files for testing |
 | `docs/` | README diagrams and the script that generates them |
+| `academy/` | Interactive beginner course, live at https://pipeline-academy-sigma.vercel.app |
 | `output/` | Real results from running the pipeline code on the sample data |
 | `tests/` | pytest: Lambda (moto), Glue transform (local Spark), SQL checks, DAG |
 

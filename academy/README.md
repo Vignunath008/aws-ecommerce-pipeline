@@ -5,8 +5,10 @@ animated pipeline scene, hands-on labs, a glossary, the real source files, and a
 playground that validates, cleans and loads an order CSV with the same rules as the Lambda,
 Glue job, load SQL and quality checks.
 
+**Live:** https://pipeline-academy-sigma.vercel.app
+
 It is one static page, `academy/index.html`, with no dependencies. It is deployed on Vercel
-with this folder as the project's root directory.
+with this folder as the project's root directory: every push to `main` updates the live site.
 
 ## Edit and rebuild
 
