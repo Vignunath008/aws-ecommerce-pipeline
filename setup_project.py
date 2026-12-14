@@ -1292,49 +1292,95 @@ p.append(f'<text x="{fx+fw/2+10}" y="{(136+fy)/2+4}" font-size="12" font-style="
 p.append(f'<text x="30" y="{H-20}" font-size="12" fill="#6b7280">PK = primary key  ·  FK = links to a dimension  ·  SORTKEY speeds up date filters  ·  DISTSTYLE ALL copies small tables to every node</text>')
 save("star_schema.svg", p)
 
-# --------------------------------------------------------------- 4. data cleaning
-rows = [
-    ("O1001", "P100", "2", "19.99", "kept as is", True),
-    ("O1001", "P200", "1", "5.50", "kept as is", True),
-    ("O1002", "P100", "1", "19.99", "older version of the same order line (10:02)", False),
-    ("O1002", "P100", "3", "19.99", "latest version (11:45) wins the dedupe", True),
-    ("O1003", "P300", "0", "49.00", "quantity is 0", False),
-    ("(blank)", "P100", "1", "19.99", "missing order_id", False),
-    ("O1004", "P100", "1", "19.99", "order_ts is \"not-a-date\"", False),
-    ("O1005", "P400", "1", "-3.00", "negative unit_price", False),
-    ("O1006", "P500", "4", "12.25", "\" C006 \" trimmed, \"eur\" → EUR", True),
-]
+# --------------------------------------------------------------- 4. real results
+# Drawn from the files in output/ (written by real runs: see output/README.md), never typed in by hand.
+import csv
+import json
+import re
+
+OUTD = os.path.join(ROOT, "output")
+
+
+def read(name):
+    with open(os.path.join(OUTD, name), encoding="utf-8") as f:
+        return f.read()
+
+
+routing = [json.loads(ln) for ln in read("lambda_routing_log.txt").splitlines() if ln.startswith("{")]
+summary = read("transform_summary.txt")
+n_in = int(re.search(r"Input rows\s*:\s*(\d+)", summary).group(1))
+n_out = int(re.search(r"Output rows\s*:\s*(\d+)", summary).group(1))
+verdicts = []  # (row number, verdict, raw row)
+for m in re.finditer(r"^\s+(\d+)\. (kept|dropped: [^\n|]*?)\s*(?:\n\s*)?\| (.*)$", summary, re.M):
+    verdicts.append((int(m.group(1)), m.group(2).strip(), m.group(3).strip()))
+out_rows = list(csv.DictReader(read("transformed_orders_sample.csv").splitlines()))
+tests = read("test_results.txt")
+dag_tests = read("test_results_dag.txt")
+n_pass = len(re.findall(r" PASSED", tests))
+n_dag_pass = len(re.findall(r" PASSED", dag_tests))
+n_fail = len(re.findall(r" FAILED", tests + dag_tests))
+tasks = re.findall(r"<Task\((\w+)\): (\w+)>", read("dag_rendered_2026-11-18.txt"))
+tf_ok = "Success! The configuration is valid." in read("terraform_checks.txt")
+tf_fmt_ok = "all files formatted" in read("terraform_checks.txt")
+day = re.search(r"validated/(\d{4}-\d{2}-\d{2})/", json.dumps(routing)).group(1)
+
 W = 1080
-RH = 34
-H = 150 + RH * len(rows) + 60
-p = head(W, H, "Glue transform on the sample data")
-p.append('<text x="30" y="36" font-size="20" font-weight="700" fill="#111827">What the Glue job does to the sample file</text>')
-p.append('<text x="30" y="58" font-size="13" fill="#6b7280">sample_data/orders_sample.csv  →  output/transformed_orders_sample.csv</text>')
-cols = [("order_id", 30), ("product_id", 140), ("quantity", 260), ("unit_price", 360), ("What happened", 480), ("Result", 920)]
-ty = 90
-p.append(f'<rect x="20" y="{ty}" width="{W-40}" height="36" rx="6" fill="#1f2937"/>')
-for name, x in cols:
-    p.append(f'<text x="{x+10}" y="{ty+23}" font-size="13" font-weight="700" fill="#ffffff">{esc(name)}</text>')
-for i, (oid, pid, q, price, what, kept) in enumerate(rows):
-    y = ty + 36 + i * RH
-    fill = "#ecf7e8" if kept else "#fdecea"
-    p.append(f'<rect x="20" y="{y}" width="{W-40}" height="{RH}" fill="{fill}"/>')
-    p.append(f'<line x1="20" y1="{y+RH}" x2="{W-20}" y2="{y+RH}" stroke="#ffffff" stroke-width="2"/>')
-    vals = [oid, pid, q, price, what]
-    for (name, x), v in zip(cols[:5], vals):
-        p.append(f'<text x="{x+10}" y="{y+22}" font-size="13" fill="#111827">{esc(v)}</text>')
-    label, col = ("kept", "#2e7d32") if kept else ("dropped", "#c0392b")
-    ix, iy = cols[5][1] + 18, y + RH / 2
-    p.append(f'<circle cx="{ix}" cy="{iy}" r="9" fill="{col}"/>')
-    if kept:
-        p.append(f'<path d="M{ix-4.5},{iy} L{ix-1},{iy+3.5} L{ix+5},{iy-3.5}" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>')
-    else:
-        p.append(f'<path d="M{ix-3.5},{iy-3.5} L{ix+3.5},{iy+3.5} M{ix+3.5},{iy-3.5} L{ix-3.5},{iy+3.5}" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>')
-    p.append(f'<text x="{ix+16}" y="{y+22}" font-size="13" font-weight="700" fill="{col}">{label}</text>')
-sy = ty + 36 + RH * len(rows) + 34
-p.append(f'<text x="30" y="{sy}" font-size="15" font-weight="700" fill="#111827">9 rows in  →  4 clean rows out</text>')
-p.append(f'<text x="290" y="{sy}" font-size="13" fill="#4b5563">The job also adds line_total (quantity × unit_price) and load_ts, and lower-cases order_status.</text>')
-save("data_cleaning.svg", p)
+RH = 26
+H = 132 + RH * len(verdicts) + 22 + 10 + 24 * len(out_rows) + 26 + 82 + 24
+p = head(W, H, "Real results from running the pipeline code")
+p.append('<text x="30" y="36" font-size="20" font-weight="700" fill="#111827">Real results: the sample files through the pipeline code</text>')
+p.append(f'<text x="30" y="58" font-size="13" fill="#6b7280">Drawn from output/ (Lambda on moto S3, Glue transform() on local Spark, Airflow 2.10.5, pytest, Terraform) · day {day}</text>')
+
+# 1. Lambda column
+p += box(30, 80, 300, 40, "lambda", "1 · Lambda gatekeeper")
+for i, r in enumerate(routing):
+    y = 132 + i * 52
+    ok = r["status"] == "validated"
+    kind = "s3" if ok else "bad"
+    stroke, fill = C[kind]
+    fname = r["key"].split("/")[-1]
+    p.append(f'<rect x="30" y="{y}" width="300" height="44" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
+    p.append(f'<text x="42" y="{y+18}" font-size="13" font-weight="700" fill="#111827">{esc(fname)}</text>')
+    p.append(f'<text x="42" y="{y+35}" font-size="12" fill="{stroke}">{esc("→ " + r["dest"].split("/")[0] + "/" + ("" if ok else "  " + r.get("reason", "")))}</text>')
+ly = 132 + len(routing) * 52 + 6
+n_ok = sum(r["status"] == "validated" for r in routing)
+p.append(f'<text x="30" y="{ly+12}" font-size="13" fill="#4b5563">{len(routing)} uploads → {n_ok} validated, {len(routing)-n_ok} quarantined</text>')
+
+# 2. Glue column: every input row and its verdict
+gx, gw = 370, 680
+p += box(gx, 80, gw, 40, "glue", f"2 · Glue transform(): {n_in} rows in → {n_out} out")
+for i, (n, v, raw) in enumerate(verdicts):
+    y = 132 + i * RH
+    kept = v == "kept"
+    p.append(f'<rect x="{gx}" y="{y}" width="{gw}" height="{RH-3}" rx="5" fill="{"#ecf7e8" if kept else "#fdecea"}"/>')
+    p.append(f'<text x="{gx+10}" y="{y+16}" font-size="12" fill="#6b7280">{n}</text>')
+    short = re.sub(r"(\d{4}-\d{2}-\d{2} )", "", raw)
+    p.append(f'<text x="{gx+30}" y="{y+16}" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">{esc(short[:58])}</text>')
+    label = "kept" if kept else ("older duplicate" if "duplicate" in v else "fails cleaning rule")
+    col = "#2e7d32" if kept else "#c0392b"
+    p.append(f'<text x="{gx+gw-12}" y="{y+16}" text-anchor="end" font-size="12" font-weight="700" fill="{col}">{label}</text>')
+p += arrow([(330, 154), (gx - 4, 154)])
+
+# 3. Output rows
+oy = 132 + len(verdicts) * RH + 22
+p.append(f'<text x="{gx}" y="{oy}" font-size="14" font-weight="700" fill="#111827">Clean rows written as Parquet (output/transformed_orders_sample.csv)</text>')
+for i, r in enumerate(out_rows):
+    y = oy + 10 + i * 24
+    p.append(f'<rect x="{gx}" y="{y}" width="{gw}" height="21" rx="5" fill="#f3edff"/>')
+    txt = f'{r["order_id"]} · {r["product_id"]} · {r["customer_id"]} · qty {r["quantity"]} × {r["unit_price"]} {r["currency"]} = {r["line_total"]} · {r["order_status"]}'
+    p.append(f'<text x="{gx+10}" y="{y+15}" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">{esc(txt)}</text>')
+
+# 4. Checks strip
+cy = oy + 10 + len(out_rows) * 24 + 26
+cards = [
+    ("airflow", "Airflow DAG", [f"{len(tasks)} tasks: " + " → ".join({"wait_for_orders_file": "wait", "glue_transform_orders": "glue", "load_redshift": "load", "data_quality_checks": "quality"}.get(t[1], t[1]) for t in tasks), f"templates rendered for {day}"]),
+    ("dq", "pytest", [f"{n_pass} passed (Python 3.13)", f"+{n_dag_pass} DAG tests (Airflow 2.10.5)" + ("" if not n_fail else f" · {n_fail} failed")]),
+    ("redshift", "Terraform", ["validate: Success" if tf_ok else "validate: FAILED", "fmt -check: clean" if tf_fmt_ok else "fmt -check: changes needed"]),
+]
+cw = (W - 60 - 2 * 20) / 3
+for i, (kind, title, lines) in enumerate(cards):
+    p += box(30 + i * (cw + 20), cy, cw, 82, kind, title, lines)
+save("real_results.svg", p)
 
 print("wrote", sorted(os.listdir(OUT)))
 '''
@@ -1452,111 +1498,84 @@ FILES['docs/images/architecture.svg'] = r'''<svg xmlns="http://www.w3.org/2000/s
 </svg>
 '''
 
-FILES['docs/images/data_cleaning.svg'] = r'''<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="516" viewBox="0 0 1080 516" font-family="Arial, Helvetica, sans-serif">
-<title>Glue transform on the sample data</title>
+FILES['docs/images/real_results.svg'] = r'''<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="626" viewBox="0 0 1080 626" font-family="Arial, Helvetica, sans-serif">
+<title>Real results from running the pipeline code</title>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#374151"/></marker><marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#017cee"/></marker></defs>
-<rect width="1080" height="516" fill="#ffffff"/>
-<text x="30" y="36" font-size="20" font-weight="700" fill="#111827">What the Glue job does to the sample file</text>
-<text x="30" y="58" font-size="13" fill="#6b7280">sample_data/orders_sample.csv  →  output/transformed_orders_sample.csv</text>
-<rect x="20" y="90" width="1040" height="36" rx="6" fill="#1f2937"/>
-<text x="40" y="113" font-size="13" font-weight="700" fill="#ffffff">order_id</text>
-<text x="150" y="113" font-size="13" font-weight="700" fill="#ffffff">product_id</text>
-<text x="270" y="113" font-size="13" font-weight="700" fill="#ffffff">quantity</text>
-<text x="370" y="113" font-size="13" font-weight="700" fill="#ffffff">unit_price</text>
-<text x="490" y="113" font-size="13" font-weight="700" fill="#ffffff">What happened</text>
-<text x="930" y="113" font-size="13" font-weight="700" fill="#ffffff">Result</text>
-<rect x="20" y="126" width="1040" height="34" fill="#ecf7e8"/>
-<line x1="20" y1="160" x2="1060" y2="160" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="148" font-size="13" fill="#111827">O1001</text>
-<text x="150" y="148" font-size="13" fill="#111827">P100</text>
-<text x="270" y="148" font-size="13" fill="#111827">2</text>
-<text x="370" y="148" font-size="13" fill="#111827">19.99</text>
-<text x="490" y="148" font-size="13" fill="#111827">kept as is</text>
-<circle cx="938" cy="143.0" r="9" fill="#2e7d32"/>
-<path d="M933.5,143.0 L937,146.5 L943,139.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="954" y="148" font-size="13" font-weight="700" fill="#2e7d32">kept</text>
-<rect x="20" y="160" width="1040" height="34" fill="#ecf7e8"/>
-<line x1="20" y1="194" x2="1060" y2="194" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="182" font-size="13" fill="#111827">O1001</text>
-<text x="150" y="182" font-size="13" fill="#111827">P200</text>
-<text x="270" y="182" font-size="13" fill="#111827">1</text>
-<text x="370" y="182" font-size="13" fill="#111827">5.50</text>
-<text x="490" y="182" font-size="13" fill="#111827">kept as is</text>
-<circle cx="938" cy="177.0" r="9" fill="#2e7d32"/>
-<path d="M933.5,177.0 L937,180.5 L943,173.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="954" y="182" font-size="13" font-weight="700" fill="#2e7d32">kept</text>
-<rect x="20" y="194" width="1040" height="34" fill="#fdecea"/>
-<line x1="20" y1="228" x2="1060" y2="228" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="216" font-size="13" fill="#111827">O1002</text>
-<text x="150" y="216" font-size="13" fill="#111827">P100</text>
-<text x="270" y="216" font-size="13" fill="#111827">1</text>
-<text x="370" y="216" font-size="13" fill="#111827">19.99</text>
-<text x="490" y="216" font-size="13" fill="#111827">older version of the same order line (10:02)</text>
-<circle cx="938" cy="211.0" r="9" fill="#c0392b"/>
-<path d="M934.5,207.5 L941.5,214.5 M941.5,207.5 L934.5,214.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-<text x="954" y="216" font-size="13" font-weight="700" fill="#c0392b">dropped</text>
-<rect x="20" y="228" width="1040" height="34" fill="#ecf7e8"/>
-<line x1="20" y1="262" x2="1060" y2="262" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="250" font-size="13" fill="#111827">O1002</text>
-<text x="150" y="250" font-size="13" fill="#111827">P100</text>
-<text x="270" y="250" font-size="13" fill="#111827">3</text>
-<text x="370" y="250" font-size="13" fill="#111827">19.99</text>
-<text x="490" y="250" font-size="13" fill="#111827">latest version (11:45) wins the dedupe</text>
-<circle cx="938" cy="245.0" r="9" fill="#2e7d32"/>
-<path d="M933.5,245.0 L937,248.5 L943,241.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="954" y="250" font-size="13" font-weight="700" fill="#2e7d32">kept</text>
-<rect x="20" y="262" width="1040" height="34" fill="#fdecea"/>
-<line x1="20" y1="296" x2="1060" y2="296" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="284" font-size="13" fill="#111827">O1003</text>
-<text x="150" y="284" font-size="13" fill="#111827">P300</text>
-<text x="270" y="284" font-size="13" fill="#111827">0</text>
-<text x="370" y="284" font-size="13" fill="#111827">49.00</text>
-<text x="490" y="284" font-size="13" fill="#111827">quantity is 0</text>
-<circle cx="938" cy="279.0" r="9" fill="#c0392b"/>
-<path d="M934.5,275.5 L941.5,282.5 M941.5,275.5 L934.5,282.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-<text x="954" y="284" font-size="13" font-weight="700" fill="#c0392b">dropped</text>
-<rect x="20" y="296" width="1040" height="34" fill="#fdecea"/>
-<line x1="20" y1="330" x2="1060" y2="330" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="318" font-size="13" fill="#111827">(blank)</text>
-<text x="150" y="318" font-size="13" fill="#111827">P100</text>
-<text x="270" y="318" font-size="13" fill="#111827">1</text>
-<text x="370" y="318" font-size="13" fill="#111827">19.99</text>
-<text x="490" y="318" font-size="13" fill="#111827">missing order_id</text>
-<circle cx="938" cy="313.0" r="9" fill="#c0392b"/>
-<path d="M934.5,309.5 L941.5,316.5 M941.5,309.5 L934.5,316.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-<text x="954" y="318" font-size="13" font-weight="700" fill="#c0392b">dropped</text>
-<rect x="20" y="330" width="1040" height="34" fill="#fdecea"/>
-<line x1="20" y1="364" x2="1060" y2="364" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="352" font-size="13" fill="#111827">O1004</text>
-<text x="150" y="352" font-size="13" fill="#111827">P100</text>
-<text x="270" y="352" font-size="13" fill="#111827">1</text>
-<text x="370" y="352" font-size="13" fill="#111827">19.99</text>
-<text x="490" y="352" font-size="13" fill="#111827">order_ts is "not-a-date"</text>
-<circle cx="938" cy="347.0" r="9" fill="#c0392b"/>
-<path d="M934.5,343.5 L941.5,350.5 M941.5,343.5 L934.5,350.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-<text x="954" y="352" font-size="13" font-weight="700" fill="#c0392b">dropped</text>
-<rect x="20" y="364" width="1040" height="34" fill="#fdecea"/>
-<line x1="20" y1="398" x2="1060" y2="398" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="386" font-size="13" fill="#111827">O1005</text>
-<text x="150" y="386" font-size="13" fill="#111827">P400</text>
-<text x="270" y="386" font-size="13" fill="#111827">1</text>
-<text x="370" y="386" font-size="13" fill="#111827">-3.00</text>
-<text x="490" y="386" font-size="13" fill="#111827">negative unit_price</text>
-<circle cx="938" cy="381.0" r="9" fill="#c0392b"/>
-<path d="M934.5,377.5 L941.5,384.5 M941.5,377.5 L934.5,384.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
-<text x="954" y="386" font-size="13" font-weight="700" fill="#c0392b">dropped</text>
-<rect x="20" y="398" width="1040" height="34" fill="#ecf7e8"/>
-<line x1="20" y1="432" x2="1060" y2="432" stroke="#ffffff" stroke-width="2"/>
-<text x="40" y="420" font-size="13" fill="#111827">O1006</text>
-<text x="150" y="420" font-size="13" fill="#111827">P500</text>
-<text x="270" y="420" font-size="13" fill="#111827">4</text>
-<text x="370" y="420" font-size="13" fill="#111827">12.25</text>
-<text x="490" y="420" font-size="13" fill="#111827">" C006 " trimmed, "eur" → EUR</text>
-<circle cx="938" cy="415.0" r="9" fill="#2e7d32"/>
-<path d="M933.5,415.0 L937,418.5 L943,411.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="954" y="420" font-size="13" font-weight="700" fill="#2e7d32">kept</text>
-<text x="30" y="466" font-size="15" font-weight="700" fill="#111827">9 rows in  →  4 clean rows out</text>
-<text x="290" y="466" font-size="13" fill="#4b5563">The job also adds line_total (quantity × unit_price) and load_ts, and lower-cases order_status.</text>
+<rect width="1080" height="626" fill="#ffffff"/>
+<text x="30" y="36" font-size="20" font-weight="700" fill="#111827">Real results: the sample files through the pipeline code</text>
+<text x="30" y="58" font-size="13" fill="#6b7280">Drawn from output/ (Lambda on moto S3, Glue transform() on local Spark, Airflow 2.10.5, pytest, Terraform) · day 2026-11-18</text>
+<rect x="30" y="80" width="300" height="40" rx="10" fill="#fff3e6" stroke="#ed7100" stroke-width="2"/>
+<text x="180.0" y="108" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">1 · Lambda gatekeeper</text>
+<rect x="30" y="132" width="300" height="44" rx="8" fill="#ecf7e8" stroke="#3f8624" stroke-width="1.5"/>
+<text x="42" y="150" font-size="13" font-weight="700" fill="#111827">orders_sample.csv</text>
+<text x="42" y="167" font-size="12" fill="#3f8624">→ validated/</text>
+<rect x="30" y="184" width="300" height="44" rx="8" fill="#fdecea" stroke="#c0392b" stroke-width="1.5"/>
+<text x="42" y="202" font-size="13" font-weight="700" fill="#111827">bad_orders_missing_column.csv</text>
+<text x="42" y="219" font-size="12" fill="#c0392b">→ quarantine/  missing columns: ['unit_price']</text>
+<rect x="30" y="236" width="300" height="44" rx="8" fill="#fdecea" stroke="#c0392b" stroke-width="1.5"/>
+<text x="42" y="254" font-size="13" font-weight="700" fill="#111827">empty.csv</text>
+<text x="42" y="271" font-size="12" fill="#c0392b">→ quarantine/  empty file</text>
+<text x="30" y="306" font-size="13" fill="#4b5563">3 uploads → 1 validated, 2 quarantined</text>
+<rect x="370" y="80" width="680" height="40" rx="10" fill="#f3edff" stroke="#8c4fff" stroke-width="2"/>
+<text x="710.0" y="108" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">2 · Glue transform(): 9 rows in → 4 out</text>
+<rect x="370" y="132" width="680" height="23" rx="5" fill="#ecf7e8"/>
+<text x="380" y="148" font-size="12" fill="#6b7280">1</text>
+<text x="400" y="148" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1001,09:15:00,C001,P100,2,19.99,usd,PLACED</text>
+<text x="1038" y="148" text-anchor="end" font-size="12" font-weight="700" fill="#2e7d32">kept</text>
+<rect x="370" y="158" width="680" height="23" rx="5" fill="#ecf7e8"/>
+<text x="380" y="174" font-size="12" fill="#6b7280">2</text>
+<text x="400" y="174" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1001,09:15:00,C001,P200,1,5.50,usd,PLACED</text>
+<text x="1038" y="174" text-anchor="end" font-size="12" font-weight="700" fill="#2e7d32">kept</text>
+<rect x="370" y="184" width="680" height="23" rx="5" fill="#fdecea"/>
+<text x="380" y="200" font-size="12" fill="#6b7280">3</text>
+<text x="400" y="200" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1002,10:02:30,C002,P100,1,19.99,USD,placed</text>
+<text x="1038" y="200" text-anchor="end" font-size="12" font-weight="700" fill="#c0392b">older duplicate</text>
+<rect x="370" y="210" width="680" height="23" rx="5" fill="#ecf7e8"/>
+<text x="380" y="226" font-size="12" fill="#6b7280">4</text>
+<text x="400" y="226" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1002,11:45:00,C002,P100,3,19.99,USD,shipped</text>
+<text x="1038" y="226" text-anchor="end" font-size="12" font-weight="700" fill="#2e7d32">kept</text>
+<rect x="370" y="236" width="680" height="23" rx="5" fill="#fdecea"/>
+<text x="380" y="252" font-size="12" fill="#6b7280">5</text>
+<text x="400" y="252" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1003,12:30:00,C003,P300,0,49.00,USD,placed</text>
+<text x="1038" y="252" text-anchor="end" font-size="12" font-weight="700" fill="#c0392b">fails cleaning rule</text>
+<rect x="370" y="262" width="680" height="23" rx="5" fill="#fdecea"/>
+<text x="380" y="278" font-size="12" fill="#6b7280">6</text>
+<text x="400" y="278" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">,13:00:00,C004,P100,1,19.99,USD,placed</text>
+<text x="1038" y="278" text-anchor="end" font-size="12" font-weight="700" fill="#c0392b">fails cleaning rule</text>
+<rect x="370" y="288" width="680" height="23" rx="5" fill="#fdecea"/>
+<text x="380" y="304" font-size="12" fill="#6b7280">7</text>
+<text x="400" y="304" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1004,not-a-date,C004,P100,1,19.99,USD,placed</text>
+<text x="1038" y="304" text-anchor="end" font-size="12" font-weight="700" fill="#c0392b">fails cleaning rule</text>
+<rect x="370" y="314" width="680" height="23" rx="5" fill="#fdecea"/>
+<text x="380" y="330" font-size="12" fill="#6b7280">8</text>
+<text x="400" y="330" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1005,14:10:00,C005,P400,1,-3.00,USD,placed</text>
+<text x="1038" y="330" text-anchor="end" font-size="12" font-weight="700" fill="#c0392b">fails cleaning rule</text>
+<rect x="370" y="340" width="680" height="23" rx="5" fill="#ecf7e8"/>
+<text x="380" y="356" font-size="12" fill="#6b7280">9</text>
+<text x="400" y="356" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1006,15:20:00, C006 ,P500,4,12.25,eur, Delivered</text>
+<text x="1038" y="356" text-anchor="end" font-size="12" font-weight="700" fill="#2e7d32">kept</text>
+<path d="M330,154 L366,154" fill="none" stroke="#374151" stroke-width="2" marker-end="url(#a)"/>
+<text x="370" y="388" font-size="14" font-weight="700" fill="#111827">Clean rows written as Parquet (output/transformed_orders_sample.csv)</text>
+<rect x="370" y="398" width="680" height="21" rx="5" fill="#f3edff"/>
+<text x="380" y="413" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1001 · P100 · C001 · qty 2 × 19.99 USD = 39.98 · placed</text>
+<rect x="370" y="422" width="680" height="21" rx="5" fill="#f3edff"/>
+<text x="380" y="437" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1001 · P200 · C001 · qty 1 × 5.50 USD = 5.50 · placed</text>
+<rect x="370" y="446" width="680" height="21" rx="5" fill="#f3edff"/>
+<text x="380" y="461" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1002 · P100 · C002 · qty 3 × 19.99 USD = 59.97 · shipped</text>
+<rect x="370" y="470" width="680" height="21" rx="5" fill="#f3edff"/>
+<text x="380" y="485" font-size="12" font-family="Consolas, Menlo, monospace" fill="#111827">O1006 · P500 · C006 · qty 4 × 12.25 EUR = 49.00 · delivered</text>
+<rect x="30.0" y="520" width="326.6666666666667" height="82" rx="10" fill="#e8f3fe" stroke="#017cee" stroke-width="2"/>
+<text x="193.33333333333334" y="548" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">Airflow DAG</text>
+<text x="193.33333333333334" y="568" text-anchor="middle" font-size="12" fill="#4b5563">4 tasks: wait → glue → load → quality</text>
+<text x="193.33333333333334" y="585" text-anchor="middle" font-size="12" fill="#4b5563">templates rendered for 2026-11-18</text>
+<rect x="376.6666666666667" y="520" width="326.6666666666667" height="82" rx="10" fill="#e6f6f4" stroke="#0f766e" stroke-width="2"/>
+<text x="540.0" y="548" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">pytest</text>
+<text x="540.0" y="568" text-anchor="middle" font-size="12" fill="#4b5563">11 passed (Python 3.13)</text>
+<text x="540.0" y="585" text-anchor="middle" font-size="12" fill="#4b5563">+2 DAG tests (Airflow 2.10.5)</text>
+<rect x="723.3333333333334" y="520" width="326.6666666666667" height="82" rx="10" fill="#e8f1fa" stroke="#2e73b8" stroke-width="2"/>
+<text x="886.6666666666667" y="548" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">Terraform</text>
+<text x="886.6666666666667" y="568" text-anchor="middle" font-size="12" fill="#4b5563">validate: Success</text>
+<text x="886.6666666666667" y="585" text-anchor="middle" font-size="12" fill="#4b5563">fmt -check: clean</text>
 </svg>
 '''
 
@@ -1643,7 +1662,7 @@ FILES['docs/images/star_schema.svg'] = r'''<svg xmlns="http://www.w3.org/2000/sv
 </svg>
 '''
 
-FILES['output/README.md'] = r'''# Sample output
+FILES['output/README.md'] = r'''# Real output
 
 Real results from running this repository's code on `sample_data/` (no AWS account needed).
 See the [Real results](../README.md#real-results) section of the main README for a walkthrough.
@@ -2179,6 +2198,11 @@ that runs an order CSV through the pipeline's rules in your browser. Source in [
 Everything below was produced by running this repository's code. The files are in [`output/`](output/),
 and you can regenerate them yourself with the commands in [Run it locally](#run-it-locally).
 
+![Real results: the sample files through the pipeline code](docs/images/real_results.svg)
+
+This diagram is drawn by `docs/generate_diagrams.py` straight from the files in `output/`, so it always
+matches the latest real run.
+
 ### 1. Lambda: routing the uploads
 
 The real handler, invoked once per S3 event against an in-memory S3 (moto).
@@ -2310,7 +2334,7 @@ validated Terraform), but not their execution against AWS.
 | `scripts/generate_sample_output.py` | Runs the real Lambda (moto S3) and Glue `transform()` (local Spark) and writes `output/` |
 | `output/` | Real results from running the pipeline code on the sample data |
 | `tests/` | pytest: Lambda (moto), Glue transform (local Spark), SQL checks, DAG |
-| `docs/` | README diagrams and the script that generates them |
+| `docs/` | README diagrams and the script that generates them (the real-results diagram is drawn from `output/`) |
 | `academy/` | Interactive beginner course, live at https://pipeline-academy-sigma.vercel.app |
 
 ## Input format (CSV)
@@ -2337,6 +2361,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt     # PySpark needs Java: 17 or 21 for PySpark 4.x (8/11/17 for 3.x)
 pytest -v                               # 11 pass; tests/test_dag.py is skipped without Airflow
 python scripts/generate_sample_output.py   # rewrites output/ from a real Lambda + Glue run
+python docs/generate_diagrams.py           # redraws docs/images/, including real_results.svg from output/
 ```
 
 DAG tests (Airflow 2.10 supports Python 3.8–3.12):
@@ -2391,12 +2416,6 @@ Each query returns a count of failing rows; the `data_quality_checks` task fails
 | `future_orders` | `order_ts` is more than a day in the future |
 | `orphan_customers` | a fact row's customer is missing from `dim_customer` |
 | `orphan_products` | a fact row's product is missing from `dim_product` |
-
-## Sample output
-
-![Glue transform on the sample data](docs/images/data_cleaning.svg)
-
-See [`output/`](output/) for every result file, and [Real results](#real-results) above for what they show.
 
 ## Regenerate this project
 
