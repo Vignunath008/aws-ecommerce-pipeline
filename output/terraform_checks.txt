@@ -1,0 +1,26 @@
+# Terraform checks on terraform/ (no AWS credentials needed)
+
+$ terraform version
+Terraform v1.17.3
+
+$ terraform fmt -check -recursive
+(exit 0: all files formatted)
+
+$ terraform init -backend=false
+- Finding hashicorp/aws versions matching "~> 5.40"...
+- Finding hashicorp/archive versions matching "~> 2.4"...
+- Installing hashicorp/aws v5.100.0...
+- Installed hashicorp/aws v5.100.0 (unauthenticated)
+- Installing hashicorp/archive v2.8.1...
+- Installed hashicorp/archive v2.8.1 (unauthenticated)
+Terraform has been successfully initialized!
+
+$ terraform validate
+Success! The configuration is valid.
+
+
+$ terraform providers
+Providers required by configuration:
+.
+├── provider[registry.terraform.io/hashicorp/archive] ~> 2.4
+└── provider[registry.terraform.io/hashicorp/aws] ~> 5.40

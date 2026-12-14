@@ -1,0 +1,80 @@
+# Airflow 2.10.5 with apache-airflow-providers-amazon 9.2.0
+# Env: RAW_BUCKET=ecom-raw CURATED_PATH=s3://ecom-curated/orders/ REDSHIFT_IAM_ROLE=arn:aws:iam::123456789012:role/redshift-s3-read
+
+$ airflow tasks list ecommerce_pipeline --tree
+<Task(S3KeySensor): wait_for_orders_file>
+    <Task(GlueJobOperator): glue_transform_orders>
+        <Task(SQLExecuteQueryOperator): load_redshift>
+            <Task(PythonOperator): data_quality_checks>
+
+$ airflow tasks render ecommerce_pipeline <task> 2026-11-18   (templated fields only)
+
+## wait_for_orders_file
+# property: bucket_key
+validated/2026-11-18/*.csv
+# property: bucket_name
+ecom-raw
+
+## glue_transform_orders
+# property: job_name
+transform_orders
+# property: script_args
+{'--source_path': 's3://ecom-raw/validated/2026-11-18/', '--target_path': 's3://ecom-curated/orders/load_date=2026-11-18/'}
+
+## load_redshift (the SQL Redshift receives)
+# property: sql
+-- Load one day's curated Parquet into Redshift and upsert into analytics tables.
+-- Rendered by Airflow (Jinja): s3://ecom-curated/orders/, arn:aws:iam::123456789012:role/redshift-s3-read, 2026-11-18.
+-- Airflow runs these statements in ONE transaction (split_statements=True, autocommit=False).
+-- DELETE is used instead of TRUNCATE because TRUNCATE commits implicitly in Redshift.
+DELETE FROM staging.orders_stg;
+COPY staging.orders_stg
+FROM 's3://ecom-curated/orders/load_date=2026-11-18/'
+IAM_ROLE 'arn:aws:iam::123456789012:role/redshift-s3-read'
+FORMAT AS PARQUET;
+-- Deduplicate staging (protects the fact table even if a batch has repeats)
+DROP TABLE IF EXISTS orders_dedup;
+CREATE TEMP TABLE orders_dedup AS
+SELECT order_id, order_ts, customer_id, product_id, quantity, unit_price,
+       currency, order_status, line_total, load_ts
+FROM (
+    SELECT s.*,
+   ROW_NUMBER() OVER (PARTITION BY order_id, product_id
+                      ORDER BY order_ts DESC, load_ts DESC) AS rn
+    FROM staging.orders_stg s
+) x
+WHERE rn = 1;
+-- New customers
+INSERT INTO analytics.dim_customer (customer_id, first_seen_ts)
+SELECT s.customer_id, MIN(s.order_ts)
+FROM orders_dedup s
+LEFT JOIN analytics.dim_customer d ON d.customer_id = s.customer_id
+WHERE d.customer_id IS NULL
+GROUP BY s.customer_id;
+-- New products
+INSERT INTO analytics.dim_product (product_id, first_seen_ts)
+SELECT s.product_id, MIN(s.order_ts)
+FROM orders_dedup s
+LEFT JOIN analytics.dim_product d ON d.product_id = s.product_id
+WHERE d.product_id IS NULL
+GROUP BY s.product_id;
+-- Upsert fact rows (delete + insert)
+DELETE FROM analytics.fact_order_lines
+USING orders_dedup s
+WHERE analytics.fact_order_lines.order_id = s.order_id
+  AND analytics.fact_order_lines.product_id = s.product_id;
+INSERT INTO analytics.fact_order_lines (
+    order_id, product_id, customer_id, order_ts, order_date,
+    quantity, unit_price, line_total, currency, order_status, load_ts
+)
+SELECT order_id, product_id, customer_id, order_ts, TRUNC(order_ts),
+       quantity, unit_price, line_total, currency, order_status, load_ts
+FROM orders_dedup;
+# property: parameters
+None
+# property: conn_id
+redshift_default
+# property: database
+None
+# property: hook_params
+{}

@@ -1,0 +1,26 @@
+# parse_checks(quality/checks.sql) -> 8 checks, run in this order by data_quality_checks
+
+1. staging_not_empty
+   SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END FROM staging.orders_stg
+
+2. null_keys
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE order_id IS NULL OR product_id IS NULL OR customer_id IS NULL
+
+3. duplicate_order_lines
+   SELECT COUNT(*) FROM ( SELECT order_id, product_id FROM analytics.fact_order_lines GROUP BY order_id, product_id HAVING COUNT(*) > 1 ) d
+
+4. non_positive_quantity
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE quantity <= 0
+
+5. line_total_mismatch
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE ABS(line_total - quantity * unit_price) > 0.01
+
+6. future_orders
+   SELECT COUNT(*) FROM analytics.fact_order_lines WHERE order_ts > DATEADD(day, 1, GETDATE())
+
+7. orphan_customers
+   SELECT COUNT(*) FROM analytics.fact_order_lines f LEFT JOIN analytics.dim_customer c ON c.customer_id = f.customer_id WHERE c.customer_id IS NULL
+
+8. orphan_products
+   SELECT COUNT(*) FROM analytics.fact_order_lines f LEFT JOIN analytics.dim_product p ON p.product_id = f.product_id WHERE p.product_id IS NULL
+
